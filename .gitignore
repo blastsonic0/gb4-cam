@@ -1,0 +1,22 @@
+# Kernel build artifacts
+*.o
+*.ko
+*.ko.zst
+*.ko.xz
+*.ko.gz
+*.mod
+*.mod.c
+*.mod.o
+*.symvers
+*.order
+.*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+
+# libcamera-fix local downloads and builds
+libcamera-fix/dl/
+libcamera-fix/build/
+
+# Logs
+*.log

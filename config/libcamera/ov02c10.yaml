@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: CC0-1.0
+# Galaxy Book4 Pro (940XGK) OV02C10, not calibrated: fixed black level,
+# diagonal CCM to counter the green cast of the grey world AWB.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+      blackLevel: 4096
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 5000
+          ccm: [ 1.08, 0.00, 0.00,
+                 0.00, 0.90, 0.00,
+                 0.00, 0.00, 1.05 ]
+  - Adjust:
+  - Agc:
+...

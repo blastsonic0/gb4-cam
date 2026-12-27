@@ -1,0 +1,62 @@
+--- a/src/gstreamer/gstlibcamerasrc.cpp
++++ b/src/gstreamer/gstlibcamerasrc.cpp
+@@ -56,10 +56,12 @@
+ 
+ 	GstClockTime latency_;
+ 	GstClockTime pts_;
++	bool drop_;
+ };
+ 
+ RequestWrap::RequestWrap(std::unique_ptr<Request> request)
+-	: request_(std::move(request)), latency_(0), pts_(GST_CLOCK_TIME_NONE)
++	: request_(std::move(request)), latency_(0), pts_(GST_CLOCK_TIME_NONE),
++	  drop_(false)
+ {
+ }
+ 
+@@ -242,9 +244,19 @@
+ 		return;
+ 	}
+ 
+-	if (GST_ELEMENT_CLOCK(src_)) {
+-		int64_t timestamp = request->metadata().get(controls::SensorTimestamp).value_or(0);
+-
++	const auto timestamp = request->metadata().get(controls::SensorTimestamp);
++	if (!timestamp) {
++		/*
++		 * Pipeline handlers complete requests without a sensor timestamp
++		 * when capture failed (the simple pipeline handler does so for
++		 * frames flagged with an error by the CSI-2 receiver). Their
++		 * buffers hold no valid image, and computing the PTS and latency
++		 * from a zero timestamp would wrap around and stall any sink that
++		 * synchronises on the clock. Drop such frames.
++		 */
++		GST_DEBUG_OBJECT(src_, "Dropping request without sensor timestamp");
++		wrap->drop_ = true;
++	} else if (GST_ELEMENT_CLOCK(src_)) {
+ 		GstClockTime gst_base_time = GST_ELEMENT(src_)->base_time;
+ 		GstClockTime gst_now = gst_clock_get_time(GST_ELEMENT_CLOCK(src_));
+ 		/* \todo Need to expose which reference clock the timestamp relates to. */
+@@ -252,8 +264,8 @@
+ 
+ 		/* Deduced from: sys_now - sys_base_time == gst_now - gst_base_time */
+ 		GstClockTime sys_base_time = sys_now - (gst_now - gst_base_time);
+-		wrap->pts_ = timestamp - sys_base_time;
+-		wrap->latency_ = sys_now - timestamp;
++		wrap->pts_ = *timestamp - sys_base_time;
++		wrap->latency_ = sys_now - *timestamp;
+ 	}
+ 
+ 	{
+@@ -356,6 +368,11 @@
+ 		Stream *stream = gst_libcamera_pad_get_stream(srcpad);
+ 		GstBuffer *buffer = wrap->detachBuffer(srcpad);
+ 
++		if (wrap->drop_) {
++			gst_buffer_unref(buffer);
++			continue;
++		}
++
+ 		FrameBuffer *fb = gst_libcamera_buffer_get_frame_buffer(buffer);
+ 		const StreamConfiguration &stream_cfg = stream->configuration();
+ 		GstBufferPool *video_pool = gst_libcamera_pad_get_video_pool(srcpad);

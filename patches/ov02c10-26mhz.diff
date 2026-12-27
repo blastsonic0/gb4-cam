@@ -1,0 +1,118 @@
+--- ov02c10.c.base	2026-10-27 18:13:56.917893638 +0100
++++ ov02c10.c	2026-10-27 18:37:27.731423290 +0100
+@@ -15,7 +15,8 @@
+ #include <media/v4l2-fwnode.h>
+ 
+ #define OV02C10_LINK_FREQ_400MHZ	400000000ULL
+-#define OV02C10_MCLK			19200000
++#define OV02C10_MCLK_19_2MHZ		19200000
++#define OV02C10_MCLK_26MHZ		26000000
+ #define OV02C10_RGB_DEPTH		10
+ 
+ #define OV02C10_REG_CHIP_ID		CCI_REG16(0x300a)
+@@ -23,6 +24,9 @@
+ 
+ #define OV02C10_REG_STREAM_CONTROL	CCI_REG8(0x0100)
+ 
++#define OV02C10_REG_SOFTWARE_RST	CCI_REG8(0x0103)
++#define OV02C10_SOFTWARE_RST		0x01
++
+ #define OV02C10_REG_HTS			CCI_REG16(0x380c)
+ 
+ /* vertical-timings from sensor */
+@@ -330,6 +334,29 @@
+ 	{0x3016, 0x32},
+ };
+ 
++/*
++ * Applied after the 2 lane settings when the sensor is clocked at 26MHz.
++ * Taken from the vendor driver for 26MHz boards: MIPI PLL multiplier 369
++ * with the next pre-divider (26 / 5 * 369 vs 19.2 / 4 * 400, so the link
++ * frequency stays at the nominal 400MHz), system PLL multiplier 295 so that
++ * HTS/VTS and thus the frame timing stay the same as at 19.2MHz, adjusted
++ * MIPI timings.
++ */
++static const struct reg_sequence sensor_1928x1092_30fps_2lane_26mhz_setting[] = {
++	{0x4825, 0x40},
++	{0x4826, 0x52},
++	{0x4819, 0x7a},
++	{0x481b, 0x3c},
++	{0x481f, 0x52},
++	{0x481d, 0x3c},
++	{0x4823, 0x3c},
++	/* plls */
++	{0x0303, 0x06},
++	{0x0305, 0x71},
++	{0x0316, 0x27},
++	{0x4837, 0x14},
++};
++
+ static const char * const ov02c10_test_pattern_menu[] = {
+ 	"Disabled",
+ 	"Color Bar",
+@@ -389,6 +416,8 @@
+ 	/* MIPI lane info */
+ 	u32 link_freq_index;
+ 	u8 mipi_lanes;
++
++	unsigned long mclk;
+ };
+ 
+ static inline struct ov02c10 *to_ov02c10(struct v4l2_subdev *subdev)
+@@ -594,6 +623,15 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* The vendor driver issues a software reset before every mode set */
++	ret = cci_write(ov02c10->regmap, OV02C10_REG_SOFTWARE_RST,
++			OV02C10_SOFTWARE_RST, NULL);
++	if (ret) {
++		dev_err(ov02c10->dev, "failed to reset sensor\n");
++		goto out;
++	}
++	usleep_range(5000, 5100);
++
+ 	reg_sequence = mode->reg_sequence;
+ 	sequence_length = mode->sequence_length;
+ 	ret = regmap_multi_reg_write(ov02c10->regmap,
+@@ -612,6 +650,16 @@
+ 		goto out;
+ 	}
+ 
++	if (ov02c10->mclk == OV02C10_MCLK_26MHZ) {
++		ret = regmap_multi_reg_write(ov02c10->regmap,
++			sensor_1928x1092_30fps_2lane_26mhz_setting,
++			ARRAY_SIZE(sensor_1928x1092_30fps_2lane_26mhz_setting));
++		if (ret) {
++			dev_err(ov02c10->dev, "failed to write 26MHz settings\n");
++			goto out;
++		}
++	}
++
+ 	ret = __v4l2_ctrl_handler_setup(ov02c10->sd.ctrl_handler);
+ 	if (ret)
+ 		goto out;
+@@ -853,6 +901,10 @@
+ 
+ 	ov02c10->mipi_lanes = bus_cfg.bus.mipi_csi2.num_data_lanes;
+ 
++	if (ov02c10->mclk == OV02C10_MCLK_26MHZ && ov02c10->mipi_lanes != 2)
++		ret = dev_err_probe(dev, -EINVAL,
++				    "26MHz clock requires 2 CSI2 data lanes\n");
++
+ check_hwcfg_error:
+ 	v4l2_fwnode_endpoint_free(&bus_cfg);
+ 	return ret;
+@@ -892,10 +944,11 @@
+ 				     "failed to get imaging clock\n");
+ 
+ 	freq = clk_get_rate(ov02c10->img_clk);
+-	if (freq != OV02C10_MCLK)
++	if (freq != OV02C10_MCLK_19_2MHZ && freq != OV02C10_MCLK_26MHZ)
+ 		return dev_err_probe(ov02c10->dev, -EINVAL,
+ 				     "external clock %lu is not supported",
+ 				     freq);
++	ov02c10->mclk = freq;
+ 
+ 	v4l2_i2c_subdev_init(&ov02c10->sd, client, &ov02c10_subdev_ops);
+ 
